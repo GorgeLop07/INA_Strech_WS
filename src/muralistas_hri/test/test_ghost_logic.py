@@ -107,3 +107,32 @@ def test_rehabilitacion_iman_calificacion_y_pinta_el_fantasma():
     g.robot_busy(True, None, t + 0.5)
     acts = g.robot_busy(False, (0.8, 0.5), t + 5.0)
     assert acts == [('ghost', [(0.5, 0.5)], False, False)]   # siguiente intento: de vuelta al inicio
+
+
+def _rehab(deflections):
+    tmpl = [(0.5, 0.5), (0.8, 0.5)]
+    g = GhostInteraction(GhostConfig(interaction='J3', mode='rehabilitacion', template=tmpl,
+                                     template_name='linea', template_size=0.30))
+    g.start((0.5, 0.5), 0.0)
+    g.robot_busy(True, (0.5, 0.5), 0.5)
+    g.robot_busy(False, (0.5, 0.5), 2.0)
+    t = 2.0
+    for i, d in enumerate(deflections):
+        t += 0.02
+        g.update(t, (0.5 + 0.3 * i / len(deflections), 0.5), d)
+    acts = g.switch(False, 0.2, t)
+    return [a for a in acts if a[0] == 'attempt'][0][1]
+
+
+def test_intento_con_teclado_queda_marcado_y_sin_suavidad():
+    att = _rehab([(1.0, 0.0)] * 120 + [(0.0, 0.0)] * 30)
+    assert att['entrada'] == 'teclado' and math.isnan(att['ldlj']) and att['movimientos'] == 0
+    assert att['stars'] == 3                                   # el trazo sí se califica
+
+
+def test_intento_con_joystick_mide_por_movimiento():
+    n = 75                                                     # 1.5 s a 50 Hz: empujar, sostener, soltar
+    push = [(10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5) for s in (i / n for i in range(n + 1))]
+    defl = [(0.8 * p, 0.0) for p in push] + [(0.8, 0.0)] * 100 + [(0.8 * p, 0.0) for p in reversed(push)]
+    att = _rehab(defl)
+    assert att['entrada'] == 'joystick' and att['movimientos'] == 2 and -5.8 < att['ldlj'] < -4.8

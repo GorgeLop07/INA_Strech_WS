@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pequeños muralistas</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js" } }
+  </script>
+</head>
+<body class="vista-operador">
+  <!-- Barra de arriba (solo operador) -->
+  <header id="barra">
+    <div class="marca"><span class="logo">●</span> Pequeños muralistas <span class="sub">estación</span></div>
+    <div class="chips">
+      <span class="chip" id="chip-conexion" title="Conexión con la estación">sin conexión</span>
+      <span class="chip" id="chip-robot" title="Estado del control">robot: —</span>
+      <span class="chip" id="chip-pizarron" title="Pizarrón ubicado con los ArUco">pizarrón: —</span>
+      <span class="chip" id="chip-pincel" title="Marcador apoyado y profundidad de la punta">marcador: —</span>
+    </div>
+    <div class="acciones">
+      <button id="btn-vista-nino" class="btn" title="Shift+O">Vista niño</button>
+      <button id="btn-reanudar" class="btn" title="r">Reanudar</button>
+      <button id="btn-paro" class="btn paro" title="p o Esc">PARO</button>
+    </div>
+  </header>
+
+  <!-- Vista operador -->
+  <main id="operador">
+    <section class="panel" id="panel-interaccion">
+      <h2>Interacción <span class="ayuda">espacio = switch · n = 2º switch · a = elige el adulto</span></h2>
+      <div class="cuerpo" id="interaccion-operador"></div>
+    </section>
+    <section class="panel" id="panel-robot">
+      <h2>Robot en vivo
+        <span class="botones-camara">
+          <button data-cam="frente">Frente</button><button data-cam="lado">Lado</button>
+          <button data-cam="arriba">Arriba</button><button data-cam="seguir">Seguir</button>
+        </span>
+      </h2>
+      <div class="cuerpo" id="robot3d"><div id="aviso-3d"></div></div>
+      <div class="pie" id="pie-robot"></div>
+    </section>
+    <section class="panel" id="panel-dibujo">
+      <h2>Dibujo
+        <span class="botones-camara">
+          <button id="btn-zoom-dibujo">Pizarrón completo</button>
+          <button id="btn-borrar-tinta" title="Solo borra la tinta de la pantalla">Borrar tinta</button>
+        </span>
+      </h2>
+      <div class="cuerpo"><canvas id="dibujo"></canvas></div>
+      <div class="pie" id="pie-dibujo"></div>
+    </section>
+
+    <section class="panel" id="panel-sesion">
+      <h2>Sesión</h2>
+      <form class="cuerpo formulario" id="form-sesion" autocomplete="off">
+        <div class="fila">
+          <label>Dónde</label>
+          <div class="segmentado" id="seg-entorno">
+            <button type="button" data-v="sim" class="activo">Simulación</button>
+            <button type="button" data-v="robot">Robot real</button>
+          </div>
+        </div>
+        <div class="fila"><label for="f-perfil">Perfil</label><select id="f-perfil"></select></div>
+        <div class="fila"><label for="f-interaccion">Interacción</label>
+          <select id="f-interaccion"><option>S</option><option>J1</option><option>J2</option><option>J3</option></select></div>
+        <div class="fila"><label for="f-modo">Modo</label>
+          <select id="f-modo"><option value="figuras">figuras</option><option value="libre">libre</option>
+            <option value="rehabilitacion">rehabilitación</option></select></div>
+        <div class="fila" data-solo="figuras"><label for="f-nivel">Peldaño</label>
+          <select id="f-nivel"><option value="1">1 · causa-efecto</option><option value="2">2 · elegir figura</option>
+            <option value="3" selected>3 · componer</option><option value="4">4 · copiar diseño</option></select></div>
+        <div class="fila"><label for="f-asistencia">Asistencia</label>
+          <select id="f-asistencia"><option>alta</option><option selected>media</option><option>baja</option></select></div>
+        <div class="fila" data-solo="rehabilitacion"><label for="f-etapa">Etapa</label>
+          <select id="f-etapa"><option value="0">0 · línea</option><option value="1">1 · cuadrado</option>
+            <option value="2">2 · círculo</option><option value="3">3 · casa</option></select></div>
+        <div class="fila"><label for="f-mando">Mando</label>
+          <select id="f-mando"><option value="teclado">teclado (flechas, espacio)</option>
+            <option value="pro_controller">Pro Controller</option></select></div>
+        <div class="fila" data-solo="sim"><label for="f-visor">Ventana MuJoCo</label>
+          <input type="checkbox" id="f-visor"></div>
+        <div class="fila botones">
+          <button type="submit" class="btn primario" id="btn-iniciar">Iniciar</button>
+          <button type="button" class="btn" id="btn-detener">Detener</button>
+          <label class="check"><input type="checkbox" id="f-keyjoy"> teclado como mando</label>
+        </div>
+        <div class="estado-sesion" id="estado-sesion">Sin sesión</div>
+        <div class="nota" id="nota-robot">Robot real: antes, en el robot, el driver, la cámara y
+          <code>real_mural.launch.py parte:=robot</code> (PRUEBAS.md, F2–F3).</div>
+      </form>
+    </section>
+    <section class="panel" id="panel-registro">
+      <h2>Registro de la sesión</h2>
+      <div class="cuerpo registro">
+        <div class="resumen" id="resumen-decisiones"></div>
+        <table id="tabla-intentos">
+          <thead><tr><th>Hora</th><th>Plantilla</th><th>Estrellas</th><th>Error</th><th>Cobertura</th><th>LDLJ</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel" id="panel-log">
+      <h2>Salida de la sesión</h2>
+      <pre class="cuerpo" id="log"></pre>
+    </section>
+  </main>
+
+  <!-- Vista niño -->
+  <main id="nino">
+    <div class="nino-estado" id="nino-estado"></div>
+    <div class="nino-contenido">
+      <div id="interaccion-nino"></div>
+      <div class="nino-dibujo"><canvas id="dibujo-nino"></canvas></div>
+    </div>
+    <button id="btn-switch" class="switch-grande">SWITCH</button>
+    <button id="btn-salir-nino" class="salir" title="Mantén presionado 1.5 s para volver al operador (o Shift+O)">
+      <span class="icono">⚙</span><span class="texto-salir">Operador</span><span class="barra-salir"></span></button>
+  </main>
+
+  <div id="toast"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

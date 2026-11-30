@@ -20,6 +20,9 @@ control:
     draw_accel: 0.05            # m/s²: llega a 0.025 m/s en ~6 mm de trazo
     hover_distance: 0.03        # m de separación con el marcador levantado
     pen_idle_lift: 10.0         # s apoyado sin moverse antes de levantarlo solo
+    # Última calibración buena de la punta (la percepción descarta las de dispersión > 5 mm): si al
+    # arrancar se descarta, se usa esta. Bórrala si cambias el marcador de posición en la pinza.
+    tool_offset_file: ~/INA_Strech_WS/datos/punta_calibrada.yaml
     # Por confirmar con el marcador puesto:
     #   grasp_frame: link_grasp_center   (la prueba --solo-leer dice si existe)
     #   tool_offset: [0.0, -0.089, 0.0]  (se mide en la prueba de la pose del marcador)

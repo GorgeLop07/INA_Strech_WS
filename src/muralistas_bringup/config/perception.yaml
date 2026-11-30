@@ -16,6 +16,11 @@ perception:
       # son fresh_min_markers ArUco o más (corrección en x, y y giro sobre el piso)
       fresh_age: 2.0
       fresh_min_markers: 2
+      # along_wall: la corrección solo mueve el pizarrón a lo largo de la pared; la profundidad y el
+      # giro se quedan los del barrido (con una columna el giro sale mal y aplasta, 17-nov).
+      # planar: x, y y giro en el piso.
+      fresh_mode: along_wall
+      lock_full: true            # con los 6 vistos, el ajuste del barrido se congela
       # Más que esto no es un desliz de la base: se descarta (17-nov salió una de 236 mm mala)
       max_correction_mm: 80.0
       max_correction_deg: 4.0
@@ -26,3 +31,4 @@ perception:
     brush:
       tip_beyond_body: 0.017   # de donde acaba el cuerpo verde a la punta (m)
       body_radius: 0.011
+      max_spread: 0.005        # calibración de la punta con más dispersión: se descarta (m)

@@ -2,9 +2,10 @@ import math
 
 import numpy as np
 
-from muralistas_common.head_scan import head_scan_for
+from muralistas_common.head_scan import head_scan_for, marker_columns
 from muralistas_common.layout import MuralLayout
-from muralistas_common.metrics import Progression, ldlj, msj, sparc, stop_stars, trace_metrics, trace_stars
+from muralistas_common.metrics import (Progression, coverage_tolerance, is_keyboard, ldlj, movement_smoothness, msj,
+                                      sparc, speed_segments, stop_stars, trace_metrics, trace_stars)
 from muralistas_common.templates import (STAGES, TEMPLATES, direction_name, nearest_on_polyline, resample,
                                          segments, stage_template, template_in_zone)
 
@@ -30,6 +31,47 @@ def test_movimiento_con_submovimientos_es_menos_suave():
     jerky[:, 0] += 0.02 * np.sin(2 * np.pi * 4 * np.arange(len(jerky)) / FS)   # 4 Hz encima
     assert ldlj(jerky, FS) < ldlj(smooth, FS)
     assert sparc(jerky, FS) < sparc(smooth, FS)
+
+
+def test_suavidad_por_movimiento_no_depende_de_pausas_ni_de_sostener():
+    # Con el intento entero, 5 s quieto o sostener el joystick hundían el LDLJ (-5.3 -> -12): medía la
+    # duración. Por movimiento, cada empujar o soltar se mide de quieto a quieto.
+    u = _min_jerk(1.0, 1.0)
+    still = lambda n, v: np.tile([v, 0.0], (int(n * FS), 1))          # noqa: E731
+    base = movement_smoothness(u, FS)
+    padded = movement_smoothness(np.r_[still(5, 0.0), u, still(5, 1.0)], FS)
+    there_and_back = movement_smoothness(np.r_[u, still(5, 1.0), u[::-1]], FS)
+    assert base['movimientos'] == padded['movimientos'] == 1 and there_and_back['movimientos'] == 2
+    for r in (base, padded, there_and_back):
+        assert -5.6 < r['ldlj'] < -5.0 and -1.6 < r['sparc'] < -1.3
+    assert ldlj(np.r_[still(5, 0.0), u, still(5, 1.0)], FS) < -11      # el intento entero, para comparar
+
+
+def test_suavidad_por_movimiento_detecta_lento_y_chico_y_castiga_el_temblor():
+    slow = _min_jerk(2.0, 0.2)                                            # 0.2 de deflexión en 2 s
+    r = movement_smoothness(slow, FS)
+    assert r['movimientos'] == 1 and -5.6 < r['ldlj'] < -5.0
+    tremor = _min_jerk(1.0, 1.0).copy()
+    tremor[:, 0] += 0.03 * np.sin(2 * np.pi * 6 * np.arange(len(tremor)) / FS)
+    assert movement_smoothness(tremor, FS)['ldlj'] < r['ldlj'] - 3
+    assert speed_segments(np.zeros((300, 2)), FS) == []                   # quieto: ningún movimiento
+
+
+def test_teclado_se_reconoce():
+    keys = np.r_[np.zeros((50, 2)), np.tile([1.0, 0.0], (80, 1)), np.tile([1.0, -1.0], (40, 1))]
+    assert is_keyboard(keys) and not is_keyboard(_min_jerk())
+
+
+def test_cobertura_escalada_sin_escalon():
+    # Plantilla de 40 cm: tolerancia 4 cm. Antes (1.5 cm fija) 1.4 cm daba ★★ y 1.6 cm daba 0 estrellas.
+    tmpl = [(0.0, 0.0), (0.4, 0.0)]
+    tol = coverage_tolerance(0.40)
+    assert math.isclose(tol, 0.04)
+    stars = []
+    for off in (0.005, 0.014, 0.016, 0.025, 0.035, 0.05):
+        err, cov = trace_metrics([(x / 100, off) for x in range(41)], tmpl, tol=tol)
+        stars.append(trace_stars(err, cov, 0.40))
+    assert stars == [3, 2, 2, 2, 1, 0]
 
 
 def test_layout_seis_marcadores_y_zona_de_trabajo():
@@ -123,3 +165,12 @@ def test_head_scan_ve_todos_los_marcadores():
         assert _seen(layout, poses) == set(layout.marker_positions())
         assert all(-math.pi < p < 0 and -1.5 < q < 0.7 for p, q in poses)              # límites de la cabeza
         assert [p for p, _ in poses] == sorted((p for p, _ in poses), reverse=True)     # izquierda a derecha
+
+
+def test_columna_de_arucos_evita_la_que_tapa_el_brazo():
+    L = MuralLayout(width=2.095, height=1.01, bottom_height=0.1925, marker_size=0.155)
+    cols = marker_columns(L, u_head=1.2)                                   # sin trazo: la más cercana
+    assert math.isclose(cols[0][0], 1.0475) and np.allclose(cols[0][1], [0.1, 0.91]) and not cols[0][2]
+    cols = marker_columns(L, u_head=1.2, target_uv=(1.12, 0.24))           # el sol, junto al ArUco 1
+    assert np.allclose([c[0] for c in cols], [1.995, 0.1, 1.0475])         # la tapada, al final
+    assert [c[2] for c in cols] == [False, False, True]

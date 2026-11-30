@@ -64,11 +64,16 @@ class PerceptionNode(Node):
                                     max_distance_from_gripper=p('brush.max_distance_from_gripper', 0.30).value)
         # Corrección por vistas recientes (ver board_estimator.py): si la base patina, el pizarrón
         # se recoloca con lo visto en los últimos fresh_age s, con fresh_min_markers ArUco o más
+        # Calibración de la punta: con más dispersión que esto se descarta (17-nov: una de 30 mm dejó la
+        # punta 3 cm corrida y el brazo aplastaba el marcador contra el pizarrón)
+        self.max_tool_spread = p('brush.max_spread', 0.005).value
         self.board = BoardEstimator(self.layout, history=p('board.history', 30).value,
                                     fresh_age=p('board.fresh_age', 2.0).value,
                                     fresh_min_markers=p('board.fresh_min_markers', 2).value,
                                     max_correction_mm=p('board.max_correction_mm', 80.0).value,
-                                    max_correction_deg=p('board.max_correction_deg', 4.0).value)
+                                    max_correction_deg=p('board.max_correction_deg', 4.0).value,
+                                    fresh_mode=p('board.fresh_mode', 'along_wall').value,
+                                    lock_full=p('board.lock_full', True).value)
         # Cámara en movimiento (cabeza girando, base andando): la pose de la cámara y la imagen no
         # coinciden bien y las esquinas salen corridas centímetros. Esos cuadros no se usan para el pizarrón.
         self.still_window = p('board.still_window', 0.15).value       # s antes de la imagen
@@ -291,6 +296,14 @@ class PerceptionNode(Node):
             return response
         offset = np.median(samples, axis=0)
         spread = float(np.median(np.linalg.norm(samples - offset, axis=1)))
+        if spread > self.max_tool_spread:
+            response.success = False
+            response.spread = spread
+            response.points_used = int(len(samples))
+            response.message = (f'Calibración de la punta descartada: dispersión {1000 * spread:.1f} mm '
+                                f'(máximo {1000 * self.max_tool_spread:.0f}); se queda la punta anterior')
+            self.get_logger().warn(response.message)
+            return response
         msg = Vector3Stamped()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = self.grasp_frame

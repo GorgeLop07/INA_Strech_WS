@@ -19,12 +19,14 @@ También:
 """
 
 import math
+import os
 import signal
 import threading
 import time
 
 import numpy as np
 import rclpy
+import yaml
 from control_msgs.action import FollowJointTrajectory
 from geometry_msgs.msg import PointStamped, Transform, Vector3Stamped
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
@@ -40,7 +42,7 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint, MultiDOFJointTrajectoryPoint
 
-from muralistas_common.head_scan import head_scan_for
+from muralistas_common.head_scan import head_scan_for, marker_columns
 from muralistas_common.layout import MuralLayout
 from muralistas_interfaces.action import DrawStroke
 from muralistas_interfaces.msg import Board
@@ -78,6 +80,14 @@ class ControlNode(Node):
         self.grasp_frame = p('grasp_frame', 'link_grasp_center').value
         self.tool_offset = np.array(p('tool_offset', [0.0, -0.089, 0.0]).value, dtype=float)
         self.use_calibrated_tool = p('use_perception_tool_offset', True).value
+        # Última calibración buena de la punta, guardada en el robot: si al arrancar la de la percepción
+        # se descarta (dispersión alta), se usa esta en vez de la nominal
+        self.tool_offset_file = os.path.expanduser(p('tool_offset_file', '').value)
+        if self.tool_offset_file and os.path.exists(self.tool_offset_file):
+            with open(self.tool_offset_file) as f:
+                self.tool_offset = np.array(yaml.safe_load(f)['tool_offset'], dtype=float)
+            self.get_logger().info(f'Punta de la última calibración buena ({self.tool_offset_file}): '
+                                   f'{np.round(self.tool_offset, 4)}')
         self.hover = p('hover_distance', 0.03).value
         self.press = p('press_depth', 0.008).value
         self.draw_speed = p('draw_speed', 0.05).value
@@ -106,7 +116,9 @@ class ControlNode(Node):
         # patinó en el trazo anterior, el siguiente empieza bien). Ver board_estimator.py.
         self.board_refresh = p('board_refresh', True).value
         self.board_refresh_min = p('board_refresh_min_markers', 2).value
-        self.board_refresh_timeout = p('board_refresh_timeout', 3.0).value
+        self.board_refresh_timeout = p('board_refresh_timeout', 3.0).value      # s por columna
+        self.board_refresh_columns = p('board_refresh_columns', 2).value      # columnas a probar
+        self.occlusion_radius = p('occlusion_radius', 0.25).value              # m: trazo así de cerca tapa el ArUco
         self.camera_height = p('scan.camera_height', 1.30).value
         self.layout = MuralLayout.from_dict({k: p(f'mural.{k}', v).value for k, v in MuralLayout().__dict__.items()})
         if p('head_scan_auto', True).value:
@@ -165,6 +177,7 @@ class ControlNode(Node):
         self.pen_down = False
         self.stopped = False
         self.busy = threading.Lock()          # un trazo a la vez
+        self._closing = False
         self._robot_goal = None
         self._set_pen(False)
         if self.auto_startup:
@@ -191,6 +204,14 @@ class ControlNode(Node):
         if self.use_calibrated_tool:
             self.tool_offset = np.array([msg.vector.x, msg.vector.y, msg.vector.z])
             self.get_logger().info(f'Usando la punta calibrada por percepción: {np.round(self.tool_offset, 4)}')
+            if self.tool_offset_file:
+                try:
+                    os.makedirs(os.path.dirname(self.tool_offset_file), exist_ok=True)
+                    with open(self.tool_offset_file, 'w') as f:
+                        yaml.safe_dump({'tool_offset': [float(x) for x in self.tool_offset],
+                                        'fecha': time.strftime('%Y-%m-%d %H:%M:%S')}, f)
+                except OSError as exc:
+                    self.get_logger().warn(f'No pude guardar la punta en {self.tool_offset_file}: {exc}')
 
     def _status(self, text):
         self.pub_status.publish(String(data=text))
@@ -235,6 +256,16 @@ class ControlNode(Node):
         self.pub_tip.publish(msg)
 
     # --- Trayectorias del robot --------------------------------------------
+    def _alive(self):
+        return rclpy.ok() and not self._closing
+
+    def _wait(self, future, timeout=None, period=0.01):
+        """Espera un future sin colgarse al cerrar: si ROS se apaga (Ctrl+C), deja de esperar."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not future.done() and self._alive() and (deadline is None or time.monotonic() < deadline):
+            time.sleep(period)
+        return future.done()
+
     def _run_trajectory(self, names, points, goal_handle=None):
         """Manda una trayectoria y espera. Devuelve 'ok', 'canceled', 'stopped' o 'error'."""
         if not self.robot.wait_for_server(timeout_sec=3.0):
@@ -248,8 +279,8 @@ class ControlNode(Node):
             goal.trajectory.points = [JointTrajectoryPoint(positions=[float(x) for x in q], time_from_start=_duration(t))
                                       for t, q in points]
         future = self.robot.send_goal_async(goal)
-        while not future.done():
-            time.sleep(0.01)
+        if not self._wait(future):
+            return 'stopped'
         handle = future.result()
         if not handle.accepted:
             return 'error'
@@ -257,7 +288,7 @@ class ControlNode(Node):
         result = handle.get_result_async()
         outcome = 'ok'
         while not result.done():
-            if self.stopped:
+            if self.stopped or not self._alive():
                 handle.cancel_goal_async()
                 outcome = 'stopped'
                 break
@@ -267,9 +298,7 @@ class ControlNode(Node):
                 break
             time.sleep(0.01)
         if outcome != 'ok':
-            deadline = time.monotonic() + 2.0
-            while not result.done() and time.monotonic() < deadline:
-                time.sleep(0.01)
+            self._wait(result, timeout=2.0)
         self._robot_goal = None
         return outcome
 
@@ -405,7 +434,7 @@ class ControlNode(Node):
         drawn = 0.0
         for i, (name, board_pts, w, v, pen_after) in enumerate(phases):
             if name == 'apoyar':
-                self._before_contact()
+                self._before_contact(board_pts[0] if board_pts else None)
             self._status(name)
             feedback.progress = i / max(1, len(phases))
             feedback.pen_down = self.pen_down
@@ -458,7 +487,7 @@ class ControlNode(Node):
             return {}
         return {n: self.joints[n] - v for n, v in self.wrist_hold.items() if n in self.joints}
 
-    def _before_contact(self):
+    def _before_contact(self, target_uv=None):
         dev = self._wrist_deviation()
         if dev and max(abs(d) for d in dev.values()) > self.wrist_tolerance:
             self.get_logger().info('Enderezo la muñeca antes de apoyar: ' + ', '.join(
@@ -466,51 +495,61 @@ class ControlNode(Node):
             self._move(list(self.wrist_hold), tuple(self.wrist_hold.values()), 0.8)
         if self.board_refresh:
             try:
-                self._refresh_board()
+                self._refresh_board(target_uv)
             except Exception as exc:
                 self.get_logger().warn(f'No pude volver a ubicar el pizarrón: {exc}')
 
-    def _head_target(self):
-        """(pan, tilt) para ver la columna de ArUco (abajo y arriba) más cercana a la cabeza."""
+    def _head_pose(self):
+        """Posición de la cabeza en base_link y su u en el pizarrón."""
         try:
             head = self._lookup(self.base_frame, 'link_head_tilt')[:3, 3]
         except Exception:                           # sin TF de la cabeza: sobre la base, a camera_height
             head = np.array([0.0, 0.0, self.camera_height])
         T_board_base = self._lookup(self.board_frame, self.base_frame)
-        u_head = (T_board_base[:3, :3] @ head + T_board_base[:3, 3])[0]
-        columns = {}
-        for u, v in self.layout.marker_positions().values():
-            columns.setdefault(round(u, 4), []).append(v)
-        u_col = min(columns, key=lambda u: abs(u - u_head))
-        v_mid = (min(columns[u_col]) + max(columns[u_col])) / 2.0
+        return head, (T_board_base[:3, :3] @ head + T_board_base[:3, 3])[0]
+
+    def _look_at(self, head, u_col, vs):
+        """(pan, tilt) para ver la columna u_col completa (entre su ArUco de abajo y el de arriba)."""
+        v_mid = (min(vs) + max(vs)) / 2.0
         target = self._lookup(self.base_frame, self.board_frame) @ np.array([u_col, v_mid, 0.0, 1.0])
         d = target[:3] - head
-        pan = math.atan2(d[1], d[0])
-        tilt = math.atan2(d[2], math.hypot(d[0], d[1]))
-        return pan, tilt, u_col
+        return math.atan2(d[1], d[0]), math.atan2(d[2], math.hypot(d[0], d[1]))
 
-    def _refresh_board(self):
-        """Mira la columna de ArUco más cercana y espera una corrección con suficientes marcadores."""
+    def _refresh_board(self, target_uv=None):
+        """Mira una columna de ArUco y espera una corrección con board_refresh_min marcadores o más.
+
+        Prueba hasta board_refresh_columns columnas, en el orden de head_scan.marker_columns: si en una no se
+        ven (tapados por el brazo, un reflejo), pasa a la siguiente antes de rendirse.
+        """
         self._status('ubicar')
-        pan, tilt, u_col = self._head_target()
-        q_pan, q_tilt = self.joints.get('joint_head_pan', pan), self.joints.get('joint_head_tilt', tilt)
-        if abs(pan - q_pan) > 0.03 or abs(tilt - q_tilt) > 0.03:
-            self._move(['joint_head_pan', 'joint_head_tilt'], (pan, tilt), 1.0)
-        asked = self.get_clock().now()
-        deadline = time.monotonic() + self.board_refresh_timeout
-        while time.monotonic() < deadline and not self.stopped:
-            m = self._board_msg
-            if m is not None and m.fresh_markers >= self.board_refresh_min \
-                    and Time.from_msg(m.fresh_stamp) >= asked:
-                if m.correction_mm > 5.0 or abs(m.correction_deg) > 0.5:
-                    self.get_logger().info(f'Pizarrón corregido con {m.fresh_markers} ArUco recientes: '
-                                           f'{m.correction_mm:.0f} mm, {m.correction_deg:+.1f}° de deriva')
-                return True
-            time.sleep(0.05)
+        head, u_head = self._head_pose()
+        tried = []
+        columns = marker_columns(self.layout, u_head, target_uv, self.occlusion_radius)
+        for u_col, vs, blocked in columns[:max(1, self.board_refresh_columns)]:
+            pan, tilt = self._look_at(head, u_col, vs)
+            tried.append(f'u={u_col:.2f}{" (cerca del trazo)" if blocked else ""}')
+            q_pan, q_tilt = self.joints.get('joint_head_pan', pan), self.joints.get('joint_head_tilt', tilt)
+            if abs(pan - q_pan) > 0.03 or abs(tilt - q_tilt) > 0.03:
+                self._move(['joint_head_pan', 'joint_head_tilt'], (pan, tilt), 1.0)
+            asked = self.get_clock().now()
+            deadline = time.monotonic() + self.board_refresh_timeout
+            while time.monotonic() < deadline and not self.stopped and self._alive():
+                m = self._board_msg
+                if m is not None and m.fresh_markers >= self.board_refresh_min \
+                        and Time.from_msg(m.fresh_stamp) >= asked:
+                    if len(tried) > 1:
+                        self.get_logger().info(f'Pizarrón ubicado con la columna {tried[-1]} (antes: {tried[0]})')
+                    if m.correction_mm > 5.0 or abs(m.correction_deg) > 0.5:
+                        self.get_logger().info(f'Pizarrón corregido con {m.fresh_markers} ArUco recientes: '
+                                               f'{m.correction_mm:.0f} mm, {m.correction_deg:+.1f}° de deriva')
+                    return True
+                time.sleep(0.05)
+            if self.stopped:
+                return False
         m = self._board_msg
         self.get_logger().warn(
-            f'No vi {self.board_refresh_min} ArUco en {self.board_refresh_timeout:.0f} s (columna u={u_col:.2f} m, '
-            f'pan {pan:.2f}, tilt {tilt:.2f}; última corrección con {m.fresh_markers if m else 0}): '
+            f'No vi {self.board_refresh_min} ArUco en {self.board_refresh_timeout:.0f} s por columna '
+            f'({", ".join(tried)}; última corrección con {m.fresh_markers if m else 0}): '
             'pinto con la última ubicación del pizarrón')
         return False
 
@@ -526,9 +565,7 @@ class ControlNode(Node):
             self.get_logger().warn(f'No hay servicio de color ({self.color_service}); sigo con el mismo pincel')
             return
         future = self.color_client.call_async(SetBrushColor.Request(color=color))
-        while not future.done():
-            time.sleep(0.01)
-        if future.result().success:
+        if self._wait(future) and future.result().success:
             self.color = color
 
     # --- Paro -------------------------------------------------------------------
@@ -618,9 +655,8 @@ class ControlNode(Node):
         if self.calibrate_on_startup and self.calib_client.wait_for_service(timeout_sec=3.0):
             self._status('calibrando pincel')
             future = self.calib_client.call_async(CalibrateTool.Request(samples=15))
-            while not future.done():
-                time.sleep(0.05)
-            msg += ' | ' + future.result().message
+            if self._wait(future, period=0.05):
+                msg += ' | ' + future.result().message
         self._status('listo' if found else 'sin mural')
         self.get_logger().info(f'Arranque: {msg}')
         return found, msg
@@ -637,6 +673,11 @@ def main():
         pass
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # un segundo Ctrl+C no interrumpe el cierre
+        node._closing = True                           # los callbacks que esperan al robot se sueltan
+        # Si algún callback sigue atorado (esperando a un driver que ya no está), no esperarlo para
+        # siempre: antes, Ctrl+C dejaba al control vivo y había que matarlo a mano (30-nov)
+        if not executor.shutdown(timeout_sec=2.0):
+            os._exit(0)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

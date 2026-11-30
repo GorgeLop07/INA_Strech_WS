@@ -129,12 +129,14 @@ class GhostNode(Node):
         msg.coverage = float(att['coverage'])
         msg.duration = float(att['duration'])
         msg.ldlj, msg.sparc, msg.msj = float(att['ldlj']), float(att['sparc']), float(att['msj'])
-        msg.detail = json.dumps({'iman': att['magnet']})
+        msg.detail = json.dumps({'iman': att['magnet'], 'entrada': att['entrada'], 'movimientos': att['movimientos'],
+                                 'tolerancia_m': round(att['tolerancia'], 4), 'por_movimiento': att['por_movimiento']})
         msg.progression = change or ''
         self.pub_attempt.publish(msg)
         self._log_trace('intento', att, extra={'etapa': stage_used, 'asistencia': level_used})
         self.get_logger().info(f'Intento {att["template"]}: {att["stars"]} estrellas, error {100 * att["mean_error"]:.1f} cm, '
-                               f'cobertura {100 * att["coverage"]:.0f}%, LDLJ {att["ldlj"]:.2f}'
+                               f'cobertura {100 * att["coverage"]:.0f}%, LDLJ {att["ldlj"]:.2f} '
+                               f'({att["movimientos"]} movimientos, {att["entrada"]})'
                                + (f' -> {change}' if change else ''))
         self.attempt_no += 1
         cfg = self.logic.cfg
@@ -216,7 +218,8 @@ class GhostNode(Node):
                'modo': self.logic.cfg.mode, 'plantilla': self.logic.cfg.template_name,
                'fantasma': [[round(u, 4), round(v, 4)] for u, v in data.get('ghost', [])],
                'crudo': [[round(u, 4), round(v, 4)] for u, v in data.get('raw_path', [])]}
-        for k in ('stars', 'mean_error', 'coverage', 'duration', 'ldlj', 'sparc', 'msj', 'magnet'):
+        for k in ('stars', 'mean_error', 'coverage', 'duration', 'ldlj', 'sparc', 'msj', 'magnet', 'entrada',
+                  'movimientos', 'tolerancia', 'por_movimiento'):
             if k in data:
                 v = data[k]
                 row[k] = None if isinstance(v, float) and math.isnan(v) else v

@@ -46,3 +46,22 @@ def head_scan_for(layout, wall_distance=0.75, camera_height=1.30, half_fov=(21.0
         for tlo, thi, _ in _groups([(t[1], t[2]) for t in column], span_tilt):
             poses.append((round((lo + hi) / 2, 3), round((tlo + thi) / 2, 3)))
     return poses
+
+
+def marker_columns(layout, u_head, target_uv=None, occlusion_radius=0.25):
+    """Columnas de ArUco [(u, [v, ...], tapada)] en el orden en que conviene mirarlas antes de un trazo.
+
+    La más cercana a la cabeza primero, salvo que el marcador se vaya a apoyar a menos de
+    `occlusion_radius` de uno de sus ArUco: la pinza y el plumón quedan enfrente y lo tapan (en
+    simulación, el sol en la casilla de abajo a la izquierda tapaba el ArUco 1). Esas van al final.
+    """
+    columns = {}
+    for u, v in layout.marker_positions().values():
+        columns.setdefault(round(u, 4), []).append(v)
+
+    def blocked(u):
+        return target_uv is not None and any(
+            math.dist(target_uv, (u, v)) < occlusion_radius for v in columns[u])
+
+    order = sorted(columns, key=lambda u: (blocked(u), abs(u - u_head)))
+    return [(u, sorted(columns[u]), blocked(u)) for u in order]

@@ -10,7 +10,8 @@ marco odom (fijo): conforme la cabeza o la base se mueven, se suman marcadores n
 
 Corrección con vistas recientes: si la base patina o gira al apoyar el marcador, la odometría de
 las ruedas no lo ve y el ajuste acumulado tarda decenas de cuadros en alcanzarlo. Por eso, sobre
-el ajuste acumulado se aplica una corrección en el plano del piso (x, y, giro) calculada solo con
+el ajuste acumulado se aplica una corrección (por omisión solo a lo largo de la pared; con
+fresh_mode='planar', x, y y giro en el piso) calculada solo con
 las esquinas vistas en los últimos `fresh_age` segundos, y solo si son de `fresh_min_markers`
 marcadores o más. Sin vistas recientes suficientes se mantiene la última corrección, y una
 corrección más grande que `max_correction_mm` / `max_correction_deg` se descarta (un desliz así no
@@ -80,9 +81,21 @@ def planar_correction(src, dst):
     return make_transform(R, t)
 
 
+def along_wall_correction(src, dst, T_board):
+    """Solo traslación a lo largo de la pared (eje u del pizarrón, en el piso) que lleva src a dst. 4x4.
+
+    La profundidad (hacia la pared) y el giro se quedan como los midió el barrido completo: con una
+    sola columna de ArUco el giro sale mal y un error de 1° son ~1 cm de profundidad a 50 cm, que
+    aplasta el marcador (17-nov)."""
+    axis = np.array([T_board[0, 0], T_board[1, 0], 0.0])
+    axis /= max(np.linalg.norm(axis), 1e-9)
+    shift = float(np.mean((np.asarray(dst, float) - np.asarray(src, float)) @ axis))
+    return make_transform(np.eye(3), axis * shift)
+
+
 class BoardEstimator:
     def __init__(self, layout, history=30, max_depth=3.0, fresh_age=2.0, fresh_min_markers=2,
-                 max_correction_mm=80.0, max_correction_deg=4.0):
+                 max_correction_mm=80.0, max_correction_deg=4.0, fresh_mode='along_wall', lock_full=True):
         self.layout = layout
         self.markers = layout.marker_positions()
         self.obs = defaultdict(lambda: deque(maxlen=history))   # (id, esquina) -> puntos en odom
@@ -90,6 +103,14 @@ class BoardEstimator:
         self.max_depth = max_depth
         self.fresh_age = fresh_age                  # s; <= 0 apaga la corrección
         self.fresh_min_markers = fresh_min_markers
+        if fresh_mode not in ('along_wall', 'planar'):
+            raise ValueError(f'fresh_mode debe ser along_wall o planar, no {fresh_mode}')
+        self.fresh_mode = fresh_mode                # along_wall: solo a lo largo de la pared
+        # Con lock_full, en cuanto se vieron todos los marcadores el ajuste completo se congela: la
+        # profundidad y el giro se quedan los del barrido del arranque, y lo que se ve después solo
+        # alimenta la corrección (vistas oblicuas de una columna no la mueven)
+        self.lock_full = lock_full
+        self.locked = False
         self.T_odom_board = None
         self.T_full = None                          # ajuste con todo lo acumulado
         self.correction = np.eye(4)                 # odom -> odom corregido (x, y, giro)
@@ -119,7 +140,8 @@ class BoardEstimator:
         return used
 
     def add_corner(self, marker_id, k, p_odom, t):
-        self.obs[(marker_id, k)].append(np.asarray(p_odom, float))
+        if not self.locked:
+            self.obs[(marker_id, k)].append(np.asarray(p_odom, float))
         self.fresh[(marker_id, k)].append((t, np.asarray(p_odom, float)))
         self._t = max(self._t, t)
 
@@ -137,6 +159,8 @@ class BoardEstimator:
         R, t, rms = fit_rigid(np.array(src), np.array(dst))
         self.T_full = make_transform(R, t)
         self.rms = rms
+        if self.lock_full and self._well_seen() == len(self.markers):
+            self.locked = True
         self._fresh_correction()
         self.T_odom_board = self.correction @ self.T_full
         return self.T_odom_board
@@ -156,7 +180,10 @@ class BoardEstimator:
             ids.add(marker_id)
         if len(ids) < self.fresh_min_markers:
             return                                  # se queda la última corrección
-        C = planar_correction(src, dst)
+        if self.fresh_mode == 'planar':
+            C = planar_correction(src, dst)
+        else:
+            C = along_wall_correction(src, dst, self.T_full)
         mm, deg = float(np.linalg.norm(C[:2, 3]) * 1000), float(np.degrees(math.atan2(C[1, 0], C[0, 0])))
         if mm > self.max_correction_mm or abs(deg) > self.max_correction_deg:
             # Un desliz así no pasa en un trazo: es una mala medición (cámara moviéndose, reflejo)
@@ -203,6 +230,10 @@ class BoardEstimator:
         self.plane_angle_deg = float(np.degrees(np.arccos(min(1.0, cos))))
         return self.plane_angle_deg
 
+    def _well_seen(self, min_obs=3):
+        """Marcadores con al menos una esquina vista min_obs veces (para congelar el ajuste completo)."""
+        return len({marker_id for (marker_id, _), pts in self.obs.items() if len(pts) >= min_obs})
+
     def corners_used(self):
         return sum(1 for pts in self.obs.values() if pts)
 
@@ -212,6 +243,7 @@ class BoardEstimator:
     def reset(self):
         self.obs.clear()
         self.fresh.clear()
+        self.locked = False
         self.T_odom_board = None
         self.T_full = None
         self.correction = np.eye(4)

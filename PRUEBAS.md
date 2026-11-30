@@ -202,9 +202,9 @@ ros2 launch muralistas_bringup sim_mural.launch.py interaccion:=J1 modo:=rehabil
     - La calificación usa el trazo **sin** imán.
 3. Suelta las flechas: un anillo verde se llena en **2 s** (t_quieto de asistencia alta). El cursor se pone verde y el robot espera 1 s; si te mueves en ese segundo, se cancela.
 4. El robot pinta el fantasma y levanta. Arriba salen las estrellas y "error x cm · cobertura y%". Luego regresa al inicio para el siguiente intento.
-5. Revisa `datos/trazos_nino_01_<fecha>.jsonl`: una línea por intento con el trazo crudo, el mostrado y LDLJ, SPARC y MSJ.
+5. Revisa `datos/trazos_nino_01_<fecha>.jsonl`: una línea por intento con el trazo crudo, el mostrado, LDLJ, SPARC y MSJ (por movimiento), cuántos movimientos y si fue `joystick` o `teclado`.
 
-**Nota:** con el teclado las flechas son todo o nada, así que la suavidad que sale no dice nada del niño. Sirve para probar el flujo, no para medir.
+**Nota:** con el teclado las flechas son todo o nada, así que su suavidad no dice nada del niño: el intento sale marcado `teclado` y sin LDLJ, SPARC ni MSJ. Sirve para probar el flujo, no para medir.
 
 **Resultado (15-nov, mando automático):**
 
@@ -214,7 +214,7 @@ ros2 launch muralistas_bringup sim_mural.launch.py interaccion:=J1 modo:=rehabil
 | Anillo de J1 (asistencia alta) | Se llena en 2.0–2.1 s |
 | Retraso antes de arrancar | 1.03 s (medido con un proceso que solo escucha las etapas) |
 | Moverse durante ese segundo | Cancela y regresa a trazar |
-| Imán 0.5 | Un trazo desviado 2.3 cm se ve desviado 1.15 cm, pero la calificación usa el crudo: error 12.3 mm, cobertura 66%, 0 estrellas |
+| Imán 0.5 | Un trazo desviado 2.3 cm se ve desviado 1.15 cm, pero la calificación usa el crudo: error 12.3 mm, cobertura 66%, 0 estrellas (con la tolerancia fija de 1.5 cm de antes del 21-nov) |
 | Trazos cerca de la plantilla | Línea vertical: 2.1 mm, 100% → ★★★. Cuadrado (etapa 1): 3–4 mm, 100% → ★★★ |
 | Tinta contra el fantasma | 1.9 mm |
 | Plantilla siguiente | Alterna línea → línea vertical, y vuelve a empezar en su inicio |
@@ -264,6 +264,34 @@ ros2 launch muralistas_bringup sim_mural.launch.py perfil:=datos/perfil_prueba_<
 ```
 
 Ya trae la interacción, la asistencia, la zona muerta, las 8 ganancias, el filtro One Euro y el periodo del barrido.
+
+### S8. Estación web (17-nov, sin robot)
+
+Capturas: `docs/estacion_operador.png`, `docs/estacion_nino_s.png` y `docs/estacion_nino_joystick.png`.
+
+La página nueva reemplaza a las pantallas de Tk. En la laptop:
+
+```bash
+ros2 launch muralistas_bringup estacion.launch.py
+```
+
+Abre `http://localhost:8080`. **Qué esperar:**
+- **Vista operador:**
+  - arriba, los chips de conexión, robot, pizarrón y marcador, más PARO y Reanudar;
+  - tres paneles: Interacción, Robot en vivo (3D) y Dibujo;
+  - abajo: Sesión, Registro y Salida.
+- **Arrancar una sesión desde la página:** en Sesión, elige Simulación, un perfil o "Personalizado", interacción S y modo figuras, y dale Iniciar.
+  - En Salida aparece el `ros2 launch ... ui:=false` y su log.
+  - En unos 40 s el robot 3D se mueve igual que en MuJoCo: baja el elevador, barre la cabeza y queda en "listo".
+  - En Interacción se ve el menú de barrido. Con espacio eliges, y la tinta aparece en Dibujo y en el 3D.
+- **Vista niño:** botón "Vista niño". Pantalla clara con la pregunta grande, las opciones (la iluminada late), su dibujo a la derecha y el SWITCH grande, que también responde a espacio o a un toque. Para volver, mantén presionado el botón "⚙ Operador" (arriba a la derecha) 1.5 s: se llena una barra azul, y un toque corto solo muestra el aviso, para que el niño no salga por accidente. También sirve **Shift+O**, que cambia de vista en los dos sentidos.
+- **Joystick con teclado:** interacción J2, modo libre, mando teclado. "teclado como mando" se activa solo: las flechas mueven el cursor y el espacio es el ZR.
+- **Detener** cierra la sesión (Ctrl+C a todo el launch).
+- **Sin simulación ni `parte:=robot`:** el robot 3D sale parado en su lugar nominal (frente a la junta, a 75 cm de la pared) y en reposo, con el aviso "Pizarrón sin ubicar" o "Sin /joint_states". En cuanto llegan la TF del pizarrón y `/joint_states`, se mueve a donde está de verdad.
+
+**Desde una tablet:** misma red y `http://<ip de la laptop>:8080/?vista=nino` (abre directo en la vista niño). El SWITCH de la pantalla sirve con el dedo. Si la tablet va por ZeroTier o una red lenta, la vista niño no recibe el 3D (solo la interacción), así que pesa poco.
+
+**En el robot real:** primero, en el robot, el driver, la cámara y `parte:=robot` (F2–F3). Luego, en la página, "Robot real" e Iniciar: arranca `real_mural.launch.py parte:=laptop ui:=false`. El 3D sigue al robot real con `/joint_states` y la TF del pizarrón.
 
 ---
 
@@ -401,7 +429,15 @@ Al pintar en el robot real, la presión del marcador a veces hace que la base gi
 
 - **Más lento y con rampa** (`control_real.yaml`): `max_draw_speed: 0.025` m/s y `draw_accel: 0.05` m/s², para que la base no arranque ni frene de golpe.
 - **El pizarrón se recoloca antes de cada trazo:** antes de apoyar el marcador, la cabeza mira la columna de ArUco más cercana (abajo y arriba: 2 marcadores) y espera hasta 3 s una corrección calculada solo con lo visto en los últimos 2 s y con 2 ArUco o más (`board_refresh*` en `control.yaml`; `board.fresh_*` en `perception.yaml`). La corrección es en el piso (x, y, giro) sobre la ubicación completa del arranque. Si la base patinó en un trazo, el siguiente empieza bien. No corrige a mitad del trazo.
+- **Si el brazo tapa un ArUco:** cuando el trazo empieza junto a los marcadores de la columna más cercana (por ejemplo, la casilla de abajo a la izquierda, junto al ArUco 1), la pinza los tapa y solo se veía uno (en simulación salía `No vi 2 ArUco en 3 s`). Ahora se mira primero otra columna si el trazo empieza a menos de 25 cm (`occlusion_radius`), y si en 3 s no se ven 2, se prueba la siguiente (`board_refresh_columns: 2`). En el log sale `Pizarrón ubicado con la columna u=2.00 (antes: u=1.05)`. Probado con el sol en esa casilla: 9 de 9 trazos ubicados.
 - **Muñeca:** cada trazo manda la muñeca a 0 (`hold_wrist`); antes de apoyar, si se desvió más de `wrist_tolerance` (1.7°) se endereza, y al terminar de pintar se avisa en el log si se desvió.
+
+**Cambios del 17-nov en la tarde** (en la prueba el brazo a veces aplastaba el marcador contra la pared y otras apenas tocaba):
+- **La corrección ya no toca la profundidad:** solo mueve el pizarrón a lo largo de la pared (`board.fresh_mode: along_wall`). La profundidad y el giro se quedan los del barrido del arranque, que se congela en cuanto se vieron los 6 ArUco (`board.lock_full`). Con una sola columna el giro salía mal: 1° de error son ~1 cm de profundidad a 50 cm. Una corrección de más de 8 cm o 4° se descarta (en la prueba salió una de 236 mm), y los cuadros con la cámara en movimiento no se usan.
+- **Calibración de la punta:** la percepción descarta las de dispersión mayor a 5 mm (`brush.max_spread`). En la prueba un arranque dio 30 mm de dispersión y la punta quedó 3 cm corrida respecto a la del siguiente. La última calibración buena se guarda en el robot (`datos/punta_calibrada.yaml`) y se usa si la del arranque se descarta. **Si mueves el marcador en la pinza, borra ese archivo.**
+- **Arranque:** los movimientos de arranque se hacen a ≤0.10 m/s. El driver rechazaba bajar el elevador 0.4 m en 2 s (`Joint traj not valid ... 0.15 vel`), y por eso no bajaba en el barrido.
+- **Registro:** `punta_*.csv` trae ahora `w` (distancia de la punta al pizarrón según el control; negativa = dentro), el estado del control, el brazo (`brazo_m`, `esfuerzo_brazo`), `esfuerzo_elevador` y la muñeca (yaw, pitch). Con eso se ve si aplasta, si no llega, o si la muñeca se desvía.
+- **Pendiente (siguiente prueba en el robot):** encontrar la pared tocándola, con el esfuerzo del brazo. Primero hay que confirmar que `/joint_states` trae `effort` para el brazo: `ros2 topic echo /joint_states --once`.
 
 **En simulación (primero):**
 
@@ -436,7 +472,7 @@ Y en `config/control.yaml`, solo si el robot no queda a 0.75 m de la pared:
       wall_distance: 0.75   # del centro de la base a la pared (m)
 ```
 
-Después: `mbuild && source entorno.sh` y S1 (o F3 en el robot). En el log salen las poses calculadas (`Barrido de cabeza (pan, tilt): ...`) y debe salir `Mural ubicado (6 de 6 marcadores)`.
+Después: `source entorno.sh && mbuild && source entorno.sh` y S1 (o F3 en el robot). En el log salen las poses calculadas (`Barrido de cabeza (pan, tilt): ...`) y debe salir `Mural ubicado (6 de 6 marcadores)`.
 
 ### Lo que no cambia solo (y por qué)
 
@@ -473,8 +509,8 @@ Para poner las poses a mano: `head_scan_auto: false` y la lista en `head_scan`.
 - **Altura del pizarrón:** el primer pizarrón real empezaba a 0.925 m del piso, y el robot solo alcanza con la punta hasta ~1.19 m (elevador a 1.08 m + 0.115 m de la pinza): no cabía la zona de trabajo. Se cambió al cristal del Lab 345, que empieza desde el piso; con los ArUco como quedaron pegados, la zona va de 0.3975 a 0.9975 m (dentro del alcance). Regla: el borde de abajo del pizarrón tiene que estar a 0.45 m o menos.
 - **El pizarrón de 240 × 118 pasó S1 en simulación** (6 de 6). Falta repetir S1 con las medidas del cristal (3 poses de barrido, zona a la derecha de la junta), S2–S5 con la zona nueva y todo en el robot.
 - **Los umbrales de la calibración, la asistencia y las estrellas** son propuestas de la planeación: falta validarlos con terapeutas.
-- **Las métricas de suavidad** se calculan sobre todo el intento, no sobre cada movimiento. Con el teclado no significan nada.
-- **La tinta real** no se mide con la cámara: se compara el fantasma contra la punta del robot.
+- **Métricas (corregido el 21-nov):** la suavidad ahora es por movimiento, la cobertura tiene la tolerancia escalada y el teclado queda marcado (ver "Qué mide cada métrica" en el README). Los intentos anteriores se recalculan con `ros2 run muralistas_hri recalcular_intentos`.
+- **La precisión del robot no se mide todavía.** El error y la cobertura son del trazo del niño (el cursor) contra la plantilla, al confirmar y antes de que el robot pinte. Falta medir lo que pintó el robot: la punta registrada en `punta_*.csv` contra el trazo pedido, y la tinta real con la cámara.
 
 ## 5. Siguientes pasos
 
@@ -497,3 +533,211 @@ Para poner las poses a mano: `head_scan_auto: false` y la lista en `head_scan`.
     - medir la tinta real con la cámara (segmentar el azul);
     - la cajita física.
 6. **Ordenar el entorno de Python:** que el `.venv` traiga una SciPy compatible con NumPy 1.26, para quitar el aviso.
+
+---
+
+## 6. Comandos rápidos
+
+Chuleta para lanzar todo. El detalle de cada paso y qué esperar está en las secciones 1 y 2.
+
+### Laptop: preparar la terminal (siempre)
+
+```bash
+cd ~/Documents/Heal_Then_Proyectos/ICORR/INA_Strech_WS && source entorno.sh
+```
+
+Activa ROS 2, el `.venv` y lo compilado. **Solo en la laptop, nunca en el robot.**
+
+```bash
+source entorno.sh && mbuild && source entorno.sh
+```
+
+Compila después de un cambio o de un `git pull`. `mbuild` lo define `entorno.sh`: en una terminal nueva primero va el `source` (si no, sale `command not found: mbuild`), y el segundo `source` carga los paquetes recién compilados.
+
+**`mbuild` contra `colcon build`.** colcon compila cada paquete con su herramienta: CMake y make para `muralistas_interfaces` (mensajes), `setup.py` para los de Python. `mbuild` es solo un atajo:
+
+```bash
+cd "$INA_STRECH_WS" && "$VIRTUAL_ENV/bin/python" -m colcon build --symlink-install --cmake-args -DPython3_EXECUTABLE="$VIRTUAL_ENV/bin/python"
+```
+
+- **En la laptop** hay que usar `mbuild`. colcon corre con el Python del `.venv` (el `colcon` a secas usa el del sistema, se mezcla con numpy 2 y OpenCV 5 de `~/.local` y falla con `option --uninstall not recognized`), y CMake genera los mensajes para ese mismo Python.
+- **En el robot** va `colcon build --symlink-install --packages-ignore muralistas_sim` a secas: ahí no hay `.venv`, y el Python del sistema es el que tiene `stretch_body`.
+- **Con `--symlink-install`,** los `.py`, `.yaml` y los archivos de la página (`.js`, `.css`, `.html`) quedan enlazados. Al cambiarlos basta con relanzar el nodo, o recargar la página; solo hay que recompilar si agregas archivos o paquetes, o si cambias mensajes (`.msg`).
+
+### Simulación (solo laptop)
+
+```bash
+export ROS_DOMAIN_ID=77
+```
+
+Opcional: otro dominio para que la simulación no se cruce con el robot si está prendido.
+
+```bash
+ros2 launch muralistas_bringup estacion.launch.py
+```
+
+Abre la estación en `http://localhost:8080`. En Sesión: Simulación, perfil o personalizado, e **Iniciar**. Desde ahí se maneja todo (switch = espacio, joystick = flechas).
+
+```bash
+ros2 launch muralistas_bringup sim_mural.launch.py
+```
+
+Sin estación: simulación con las pantallas de Tk, modo S y figuras. Variantes: `modo:=rehabilitacion`, `interaccion:=J2 modo:=libre`, `interaccion:=J1 modo:=rehabilitacion asistencia:=alta`, `perfil:=datos/perfil_<...>.yaml`, `viewer:=false`.
+
+```bash
+ros2 launch muralistas_bringup calibracion.launch.py user_id:=nino_01 mando:=teclado
+```
+
+Calibración C1–C7 (sin robot). Deja `datos/perfil_<usuario>_<fecha>.yaml`.
+
+### Robot real: en el robot (cada terminal)
+
+```bash
+ssh hello-robot@10.244.202.31
+```
+
+Entrar al robot (pide la contraseña).
+
+```bash
+export ROS_DOMAIN_ID=42 && source /opt/ros/humble/setup.bash && source ~/ament_ws/install/setup.bash && source ~/INA_Strech_WS/install/setup.bash
+```
+
+Preparar la terminal del robot. **Sin `entorno.sh`**: esconde `stretch_body` y el driver falla con `No module named 'stretch_body'`.
+
+```bash
+cd ~/INA_Strech_WS && git pull && colcon build --symlink-install --packages-ignore muralistas_sim && source install/setup.bash
+```
+
+Bajar cambios y compilar en el robot (sin la simulación).
+
+```bash
+stretch_free_robot_process.py
+```
+
+Si el driver dice `Another process is already using Stretch`: libera el robot (al prender, el robot arranca solo el teleop del control).
+
+```bash
+stretch_robot_home.py
+```
+
+Homing, si el robot no está homeado (se mueve solo: deja libre el área).
+
+**Terminal 1, el driver:**
+
+```bash
+ros2 launch stretch_core stretch_driver.launch.py mode:=trajectory broadcast_odom_tf:=True
+```
+
+Debe quedarse corriendo y decir `Changed to mode = trajectory`. No mueve nada.
+
+**Terminal 2, la cámara de la cabeza:**
+
+```bash
+ros2 launch stretch_core d435i_high_resolution.launch.py
+```
+
+Debe decir `RealSense Node Is Up!`. Los avisos de "re-enable the stream" y "63 is invalid" son normales.
+
+**Terminal 3, percepción, planeación y control (sí se mueve):**
+
+```bash
+ros2 launch muralistas_bringup real_mural.launch.py parte:=robot
+```
+
+Pose inicial, baja el elevador, barre la cabeza (3 poses), calibra la punta y queda en **"listo"** (`Mural ubicado (6 de 6 marcadores)`).
+
+**Pinza** (con el driver corriendo; mejor sin el control a mitad de un movimiento):
+
+```bash
+ros2 run muralistas_control pinza 0.4
+```
+
+Abre la pinza, para meter el plumón.
+
+```bash
+ros2 run muralistas_control pinza 0.0
+```
+
+Casi cerrada.
+
+```bash
+ros2 run muralistas_control pinza -0.2
+```
+
+Aprieta el plumón. No acepta menos de -0.3. Imprime `Pinza: <antes> -> <después>` y `Listo`.
+
+**Mover la base con el control** (para acomodar el robot; ciérralo antes de la terminal 3):
+
+```bash
+ros2 run joy joy_node
+```
+
+```bash
+ros2 run muralistas_control teleop_base
+```
+
+Joystick izquierdo = avanzar, derecho = girar. Pone el driver en modo navigation y al salir lo regresa a trajectory. Sin probar en el robot.
+
+**Comprobaciones (en el robot, no mueven nada):**
+
+```bash
+ros2 topic hz /camera/color/image_raw
+```
+
+La cámara publica (~15 Hz). **No lo corras desde la laptop:** la imagen cruda satura la red y tira el SSH.
+
+```bash
+ros2 topic echo /perception/board --once
+```
+
+`markers_used: 6`, `fresh_markers` ≥ 2 y `correction_mm` de pocos milímetros.
+
+```bash
+ros2 topic echo /joint_states --once
+```
+
+Articulaciones y su `effort` (para el contacto por esfuerzo, pendiente).
+
+```bash
+ros2 param set /control board_refresh false
+```
+
+Apaga la corrección del pizarrón antes de cada trazo, sin recompilar, si algo se ve raro.
+
+```bash
+rm ~/INA_Strech_WS/datos/punta_calibrada.yaml
+```
+
+Olvida la última punta calibrada (si moviste el plumón en la pinza).
+
+### Robot real: en la laptop
+
+```bash
+export ROS_DOMAIN_ID=42
+```
+
+El mismo dominio que el robot (ya está en tu `~/.zshrc`).
+
+```bash
+ros2 launch muralistas_bringup estacion.launch.py
+```
+
+Estación en `http://localhost:8080`. En Sesión: **Robot real**, la interacción, e **Iniciar**. Arranca `real_mural.launch.py parte:=laptop ui:=false`, y el 3D sigue al robot real.
+
+```bash
+ros2 launch muralistas_bringup real_mural.launch.py parte:=laptop interaccion:=S modo:=figuras nivel:=3
+```
+
+Sin estación: la parte de la laptop con las pantallas de Tk. Variantes como en F4–F6 (`interaccion:=J2 modo:=libre`, `interaccion:=J1 modo:=rehabilitacion asistencia:=alta`).
+
+```bash
+ros2 run rqt_image_view rqt_image_view /camera/color/image_raw/compressed
+```
+
+Ver la cámara del robot desde la laptop, siempre la **comprimida**.
+
+### Paro
+
+- **El principal:** el botón del robot.
+- **En la página:** PARO (o `p` / Esc) y Reanudar (`r`). En el Pro Controller: `+`.
+- **Para cerrar todo:** Ctrl+C en cada terminal, o Detener en la estación.

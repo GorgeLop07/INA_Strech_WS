@@ -24,7 +24,7 @@ Todo en el marco del pizarrón (m). Las acciones que devuelve:
 import math
 from dataclasses import dataclass, field
 
-from muralistas_common.metrics import ldlj, msj, sparc, trace_metrics, trace_stars
+from muralistas_common.metrics import coverage_tolerance, is_keyboard, movement_smoothness, trace_metrics, trace_stars
 from muralistas_common.templates import nearest_on_polyline, path_length
 
 
@@ -45,7 +45,7 @@ class GhostConfig:
     template: list = field(default_factory=list)
     template_name: str = ''
     template_size: float = 0.30
-    tolerance: float = 0.015       # m: cobertura de la plantilla
+    tolerance: float = 0.0         # m: cobertura de la plantilla; 0 = coverage_tolerance(template_size)
     rate: float = 50.0             # Hz de update(): para la suavidad
 
 
@@ -92,8 +92,11 @@ class GhostInteraction:
         self.cursor = tuple(cursor)
         if self.stage == 'menu':
             return self._update_menu(t, deflection)
-        if self.stage == 'trazando':
+        if self.stage in ('trazando', 'armando'):
+            # También en 'armando' (quieto, a punto de confirmar): si no, la señal salta en el tiempo
+            # cuando el niño vuelve a moverse y eso se mide como un tirón
             self.deflections.append(tuple(raw if raw is not None else deflection))
+        if self.stage == 'trazando':
             return self._update_tracing(t)
         if self.stage == 'armando':
             if math.dist(self.cursor, self._armed_pos) > 0.01:
@@ -248,14 +251,22 @@ class GhostInteraction:
         return actions
 
     def _score(self, t):
-        err, cov = trace_metrics(self.raw_path, self.cfg.template, tol=self.cfg.tolerance)
+        # Error y cobertura del trazo del niño (el cursor, sin imán): se miden al confirmar, antes de
+        # que el robot pinte. La precisión del robot y la tinta son otra medida.
+        tol = self.cfg.tolerance or coverage_tolerance(self.cfg.template_size)
+        err, cov = trace_metrics(self.raw_path, self.cfg.template, tol=tol)
         stars = trace_stars(err, cov, self.cfg.template_size)
-        fs = self.cfg.rate
+        # Suavidad por movimiento sobre la deflexión cruda (metrics.movement_smoothness). Con el
+        # teclado (todo o nada) no dice nada del niño: va como NaN y el intento queda marcado.
         d = self.deflections
-        smooth = {'ldlj': ldlj(d, fs), 'sparc': sparc(d, fs), 'msj': msj(d, fs)} if len(d) > 10 else \
-            {'ldlj': float('nan'), 'sparc': float('nan'), 'msj': float('nan')}
+        keyboard = is_keyboard(d)
+        smooth = {'ldlj': float('nan'), 'sparc': float('nan'), 'msj': float('nan'), 'movimientos': 0,
+                  'por_movimiento': []}
+        if len(d) > 10 and not keyboard:
+            smooth = movement_smoothness(d, self.cfg.rate)
         self.last_attempt = {'template': self.cfg.template_name, 'stars': stars, 'mean_error': err,
                              'coverage': cov, 'duration': t - self._attempt_t0, **smooth,
+                             'entrada': 'teclado' if keyboard else 'joystick', 'tolerancia': tol,
                              'raw_path': list(self.raw_path), 'ghost': list(self.ghost),
                              'magnet': self.cfg.magnet}
         return self.last_attempt

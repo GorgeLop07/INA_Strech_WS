@@ -26,6 +26,7 @@ setup(
             'fantasma = muralistas_hri.ghost_node:main',
             'pantalla_fantasma = muralistas_hri.ghost_ui_node:main',
             'calibracion = muralistas_hri.calibration_node:main',
+            'recalcular_intentos = muralistas_hri.recalcular_intentos:main',
         ],
     },
 )

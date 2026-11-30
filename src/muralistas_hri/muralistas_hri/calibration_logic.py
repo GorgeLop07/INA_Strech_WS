@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 from muralistas_common.assistance import preset
-from muralistas_common.metrics import ldlj, segment_by_radius, smoothness, sparc
+from muralistas_common.metrics import ldlj, movement_smoothness, sparc
 
 DIRECTIONS = [0, 45, 90, 135, 180, 225, 270, 315]
 BOUNCE_MAX = 0.5      # s: una segunda presión antes de esto cuenta como rebote del switch
@@ -51,8 +51,9 @@ def rest_results(xy):
 def reach_results(trials, fs, deadzone):
     """C3. trials: [(dirección en grados, xy (N, 2) desde que aparece el objetivo hasta el final)].
 
-    Alcance por dirección (percentil 95 de la proyección), ganancias, suavidad por movimiento y si
-    el niño se queda "atorado" (más de 2 s fuera de la zona muerta al terminar el ensayo)."""
+    Alcance por dirección (percentil 95 de la proyección), ganancias, suavidad por movimiento (cada
+    empujar y cada regresar, separados por la velocidad: lo sostenido no cuenta) y si el niño se queda
+    "atorado" (más de 2 s fuera de la zona muerta al terminar el ensayo)."""
     reach = {d: [] for d in DIRECTIONS}
     stuck, moves = 0, []
     for direction, xy in trials:
@@ -65,11 +66,12 @@ def reach_results(trials, fs, deadzone):
         tail = np.linalg.norm(xy[-int(2 * fs):], axis=1) if len(xy) >= 2 * fs else np.array([])
         if len(tail) and np.all(tail > deadzone):
             stuck += 1
-        for i0, i1 in segment_by_radius(xy, deadzone):
-            moves.append(smoothness(xy[i0:i1], fs))
+        moves += movement_smoothness(xy, fs)['por_movimiento']
     alcance = {d: (max(0.0, float(np.mean(v))) if v else 0.0) for d, v in reach.items()}
     ganancias = [round(_clamp(1.0 / a, 1.0, 3.0), 2) if a > 0.05 else 3.0 for a in (alcance[d] for d in DIRECTIONS)]
-    med = (lambda k: float(np.nanmedian([m[k] for m in moves])) if moves else float('nan'))
+    def med(k):
+        vals = [m[k] for m in moves if m[k] is not None]
+        return float(np.median(vals)) if vals else float('nan')
     return {'alcance': {str(d): round(v, 3) for d, v in alcance.items()},
             'direcciones_cortas': sum(1 for v in alcance.values() if v < 0.4),
             'ganancias': ganancias, 'atorado': stuck, 'ensayos': len(trials),
@@ -115,7 +117,8 @@ def cursor_filter(rest, reach):
     tremor = rest['temblor'] if rest else 0.0
     min_cutoff = 1.5 - (1.5 - 0.3) * _clamp(tremor / 0.2, 0.0, 1.0)
     smooth = reach['ldlj'] if reach and not math.isnan(reach.get('ldlj', float('nan'))) else -8.0
-    beta = 0.2 + 0.8 * _clamp((smooth + 10.0) / 4.5, 0.0, 1.0)    # LDLJ -10 -> 0.2, -5.5 -> 1.0
+    # LDLJ por movimiento (C3): -10 -> 0.2, -5.5 (casi mínimo jerk) -> 1.0
+    beta = 0.2 + 0.8 * _clamp((smooth + 10.0) / 4.5, 0.0, 1.0)
     return round(min_cutoff, 2), round(beta, 2)
 
 

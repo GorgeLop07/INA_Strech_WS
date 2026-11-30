@@ -1,16 +1,24 @@
 """Métricas de motricidad y calificación de intentos (sin ROS, para poder probarlas).
 
-Suavidad, sobre la señal cruda del joystick (la intención del niño, no el robot):
-  - MSJ: promedio del jerk al cuadrado (como en el repo de JIGSAWS, para comparar con ese trabajo).
-    Depende de la duración y del tamaño del movimiento.
+Suavidad, sobre la deflexión cruda del joystick (la mano del niño, no el cursor ni el robot):
+  - MSJ: promedio del jerk al cuadrado. Crece con el tamaño (al cuadrado) y baja con la duración
+    (a la sexta): un niño lento o que se mueve poco parece "más suave". Solo como suplementaria y
+    entre intentos del mismo tamaño; sus unidades (deflexión²/s⁶) no se comparan con otros trabajos.
   - LDLJ: jerk adimensional en logaritmo, versión de velocidad (Balasubramanian et al. 2015). No
-    depende de la duración ni del tamaño. Más cerca de cero = más suave; un movimiento de mínimo
-    jerk da unos -5.3.
-  - SPARC: longitud de arco del espectro de la velocidad. Menos sensible al ruido.
+    depende de la duración ni del tamaño de UN movimiento. Más cerca de cero = más suave; un
+    movimiento de mínimo jerk da unos -5.3.
+  - SPARC: longitud de arco del espectro de la velocidad (Balasubramanian et al. 2015). Menos
+    sensible al ruido; un movimiento de mínimo jerk da unos -1.4.
 Antes de derivar se filtra con un Butterworth de 2.º orden ida y vuelta (sin desfase).
 
-Calificación: error medio y cobertura contra la plantilla (joystick), error de paro (switch),
-estrellas y la regla de progresión (5 de los últimos 8 intentos).
+Las tres están definidas para un movimiento: de quieto a quieto. Calcularlas sobre un intento
+entero (pausas, sostener el joystick, varios movimientos) las hunde: con el intento completo el
+LDLJ tenía r = -0.99 con el logaritmo de la duración (25 intentos, 21-nov). Por eso
+movement_smoothness() parte la señal en movimientos por la VELOCIDAD de la deflexión (empujar y
+soltar son movimientos distintos; mantenerlo quieto en un lado no es movimiento) y da la mediana.
+
+Calificación: error medio y cobertura del trazo del niño (el cursor, antes de que el robot pinte)
+contra la plantilla, error de paro (switch), estrellas y la regla de progresión (5 de los últimos 8).
 """
 
 import math
@@ -114,9 +122,91 @@ def smoothness(xy, fs):
     return {'ldlj': ldlj(xy, fs), 'sparc': sparc(xy, fs), 'msj': msj(xy, fs)}
 
 
+def speed_segments(xy, fs, v_min=0.1, frac=0.05, gap=0.1, min_duration=0.15, fc=8.0, edge=0.02):
+    """Movimientos de la deflexión: tramos donde su velocidad pasa de max(v_min, frac·pico).
+
+    Unidades: deflexión/s (v_min = 0.1 detecta mover el joystick 0.2 en 2 s). Junta tramos separados
+    por menos de `gap` s y quita los más cortos que `min_duration` s. Devuelve [(i0, i1), ...] con i1
+    exclusivo.
+    """
+    xy = np.asarray(xy, dtype=float)
+    if len(xy) < 4:
+        return []
+    v, _, _ = _derivatives(xy, fs, fc)
+    speed = np.linalg.norm(v, axis=1)
+    on = speed > max(v_min, frac * float(speed.max()))
+    segs, start = [], None
+    for i, s in enumerate(on):
+        if s and start is None:
+            start = i
+        elif not s and start is not None:
+            segs.append([start, i])
+            start = None
+    if start is not None:
+        segs.append([start, len(on)])
+    merged = []
+    for a, b in segs:
+        if merged and (a - merged[-1][1]) / fs < gap:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    # El umbral corta las orillas, donde la velocidad apenas sube: se extiende cada movimiento hacia
+    # afuera mientras la velocidad siga bajando y pase de `edge` de su pico, sin pisar al vecino. Si no,
+    # un movimiento chico y lento sale "más suave" de lo que es; sin el límite se comería lo quieto.
+    out = []
+    for n, (a, b) in enumerate(merged):
+        lo = out[-1][1] if out else 0
+        hi = merged[n + 1][0] if n + 1 < len(merged) else len(speed)
+        floor = edge * float(speed[a:b].max())
+        while a > lo and floor < speed[a - 1] < speed[a]:
+            a -= 1
+        while b < hi and floor < speed[b] < speed[b - 1]:
+            b += 1
+        out.append((a, b))
+    return [(a, b) for a, b in out if (b - a) / fs >= min_duration]
+
+
+def movement_smoothness(xy, fs, pad=0.05):
+    """Suavidad de una señal con varios movimientos: la mediana de cada métrica sobre sus movimientos.
+
+    A cada movimiento se le deja `pad` s de cada lado, para que la velocidad empiece y acabe cerca
+    de cero. Devuelve las medianas, cuántos movimientos hubo y los valores de cada uno.
+    """
+    segs = speed_segments(xy, fs)
+    xy = np.asarray(xy, dtype=float)
+    k = int(round(pad * fs))
+    moves = [smoothness(xy[max(0, a - k):min(len(xy), b + k)], fs) for a, b in segs]
+
+    def med(key):
+        vals = [m[key] for m in moves if not math.isnan(m[key])]
+        return float(np.median(vals)) if vals else float('nan')
+
+    return {'ldlj': med('ldlj'), 'sparc': med('sparc'), 'msj': med('msj'), 'movimientos': len(moves),
+            'por_movimiento': [{k2: (None if math.isnan(v) else round(v, 3)) for k2, v in m.items()} for m in moves]}
+
+
+def is_keyboard(xy, tol=1e-6):
+    """La deflexión es de teclado (todo o nada: solo -1, 0 y 1 por eje). Su suavidad no dice nada."""
+    xy = np.asarray(xy, dtype=float)
+    if len(xy) == 0:
+        return False
+    return bool(np.all(np.min(np.abs(xy[..., None] - np.array([-1.0, 0.0, 1.0])), axis=-1) < tol))
+
+
+def coverage_tolerance(size=0.30):
+    """Distancia a la que un punto de la plantilla cuenta como cubierto: 3 cm por cada 30 cm.
+
+    Igual al límite de ★ (y del error de paro en S): un trazo parejo a 2 cm de la plantilla cubre
+    todo y saca ★★, en vez de caer a 0% de cobertura y 0 estrellas por pasar de 1.5 cm (21-nov).
+    """
+    return 0.03 * size / 0.30
+
+
 # --- Calificación ----------------------------------------------------------------
-def trace_metrics(path, template, tol=0.015, step=0.005):
-    """Error medio (m) del trazo a la plantilla y cobertura (fracción de la plantilla a menos de tol)."""
+def trace_metrics(path, template, tol=0.03, step=0.005):
+    """Error medio (m) del trazo a la plantilla y cobertura (fracción de la plantilla a menos de tol).
+
+    tol: usar coverage_tolerance(tamaño de la plantilla)."""
     if len(path) < 2:
         return float('nan'), 0.0
     path_rs = resample(list(path), step)
@@ -127,7 +217,9 @@ def trace_metrics(path, template, tol=0.015, step=0.005):
 
 
 def trace_stars(mean_error, coverage, size=0.30):
-    """★ cobertura ≥ 80%; ★★ además error ≤ 2 cm; ★★★ error ≤ 1 cm (escalado al tamaño, base 30 cm)."""
+    """★ cobertura ≥ 80% (a coverage_tolerance: 3 cm); ★★ además error ≤ 2 cm; ★★★ error ≤ 1 cm.
+
+    Todo escalado al tamaño de la plantilla, base 30 cm."""
     s = size / 0.30
     if coverage < 0.8 or math.isnan(mean_error):
         return 0

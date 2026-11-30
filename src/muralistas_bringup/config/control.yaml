@@ -32,7 +32,12 @@ control:
     # avisa en el log y pinta con la última ubicación
     board_refresh: true
     board_refresh_min_markers: 2
-    board_refresh_timeout: 3.0
+    board_refresh_timeout: 3.0      # s por columna
+    # Si el trazo empieza a menos de occlusion_radius de un ArUco de la columna más cercana, la pinza
+    # lo tapa: se mira primero otra columna. Si en una no se ven, se prueba la siguiente (hasta
+    # board_refresh_columns) antes de pintar con la última ubicación.
+    board_refresh_columns: 2
+    occlusion_radius: 0.25          # m
     head_work_pose: [-1.5708, -0.6]          # cabeza mirando al pincel y al mural
     # Barrido de cabeza al arrancar para ubicar el pizarrón. Se calcula solo con config/mural.yaml
     # (muralistas_common/head_scan.py) y sale en el log ("Barrido de cabeza (pan, tilt): ...").
